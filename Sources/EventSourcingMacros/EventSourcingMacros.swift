@@ -11,7 +11,8 @@ public struct EventSourcedMacro: MemberMacro, ExtensionMacro {
     in context: some MacroExpansionContext
   ) throws -> [DeclSyntax] {
     [
-      "public var sequenceNumber: Int64 = 0"
+      "public var sequenceNumber: Int64 = 0",
+      "public var emitting = EmitQueue()",
     ]
   }
 

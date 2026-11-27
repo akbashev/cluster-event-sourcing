@@ -496,6 +496,49 @@ struct EventSourcingTests {
     #expect(await Array(heard) == [String(describing: ReadSideFailed())])
   }
 
+  /// Two decisions on the one thing in stock, made together: one takes it, the other finds it
+  /// taken, as the first's event is applied before the second decides.
+  @Test
+  func test_decisions_are_made_one_at_a_time() async throws {
+    let store = MemoryEventStore()
+    let node = try await Self.node("deciding-node", port: 7347, store: store)
+    let stock = try await Stock(actorSystem: node, with: "stock-one-at-a-time")
+    async let first = stock.take()
+    async let second = stock.take()
+    let took = try await [first, second]
+    #expect(took.filter { $0 }.count == 1, "took: \(took)")
+    #expect(try await stock.left() == 0)
+    let events: EventStream<Stock.Event> = try await store.eventStream(id: "stock-one-at-a-time", fromSequenceNumber: 0)
+    var kept: [Stock.Event] = []
+    for try await envelope in events { kept.append(envelope.event) }
+    #expect(kept == [.taken])
+    try node.shutdown()
+  }
+
+  /// A decision that's refused emits nothing, and the next one is made.
+  @Test
+  func test_a_refused_decision_lets_the_next_be_made() async throws {
+    let node = try await Self.node("refused-node", port: 7348, store: MemoryEventStore())
+    let stock = try await Stock(actorSystem: node, with: "stock-refused")
+    await #expect(throws: Stock.Refused.self) { try await stock.takeRefused() }
+    #expect(try await stock.take())
+    #expect(try await stock.left() == 0)
+    try node.shutdown()
+  }
+
+  /// A node with `store` as its journal, joined to itself.
+  private static func node(_ name: String, port: Int, store: MemoryEventStore) async throws -> ClusterSystem {
+    let node = await ClusterSystem(name) {
+      $0.bindPort = port
+      $0.plugins.install(plugin: ClusterSingletonPlugin())
+      $0.plugins.install(plugin: ClusterJournalPlugin { _ in store })
+      $0.autoLeaderElection = .lowestReachable(minNumberOfMembers: 1)
+    }
+    node.cluster.join(endpoint: node.cluster.endpoint)
+    try await node.cluster.joined(within: .seconds(3))
+    return node
+  }
+
   private struct ReadSideFailed: Error {}
 
   /// The test actors' events tagged `tag` after `offset`, read whole.
@@ -566,6 +609,47 @@ struct EventSourcingTests {
         try await Task.sleep(for: .milliseconds(10))
       }
       #expect(self.kept.count >= count, "Kept \(self.kept) after a second")
+    }
+  }
+
+  /// One thing in stock, taken by what its state decides.
+  @EventSourced
+  distributed actor Stock {
+    struct State: Codable, Sendable {
+      var left = 1
+    }
+
+    enum Event: Codable, Sendable, Equatable {
+      case taken
+    }
+
+    struct Refused: Error {}
+
+    var state: State = .init()
+
+    /// Takes it, when it's left: whether it took it.
+    distributed func take() async throws -> Bool {
+      try await emit { state in state.left > 0 ? (events: [.taken], result: true) : (events: [], result: false) }
+    }
+
+    /// A decision that's refused.
+    distributed func takeRefused() async throws {
+      try await emit { _ throws -> (events: [Event], result: Void) in throw Refused() }
+    }
+
+    distributed func left() -> Int {
+      self.state.left
+    }
+
+    distributed func handleEvent(_ event: Event) {
+      switch event {
+      case .taken: self.state.left -= 1
+      }
+    }
+
+    init(actorSystem: ClusterSystem, with persistenceId: String) async throws {
+      self.actorSystem = actorSystem
+      try await actorSystem.journal.register(actor: self, with: persistenceId)
     }
   }
 

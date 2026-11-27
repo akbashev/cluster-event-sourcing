@@ -22,6 +22,8 @@ struct EventSourcingMacrosTests {
         distributed actor MyActor {
 
             public var sequenceNumber: Int64 = 0
+
+            public var emitting = EmitQueue()
         }
 
         extension MyActor: EventSourced {
