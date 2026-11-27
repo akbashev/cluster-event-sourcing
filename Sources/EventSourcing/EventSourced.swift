@@ -1,7 +1,7 @@
 public import Distributed
 public import DistributedCluster
 
-@attached(member, names: named(sequenceNumber))
+@attached(member, names: named(sequenceNumber), named(emitting))
 @attached(extension, conformances: EventSourced)
 public macro EventSourced() = #externalMacro(module: "EventSourcingMacros", type: "EventSourcedMacro")
 
@@ -113,6 +113,8 @@ public protocol EventSourced: DistributedActor where ActorSystem == ClusterSyste
   associatedtype State: Codable & Sendable
   var sequenceNumber: Int64 { get set }
   var state: State { get set }
+  /// What it emits, one decision at a time (see `emit { state in … }`).
+  var emitting: EmitQueue { get set }
   /// Snapshot cadence of this entity type. Expressed in code (not plugin
   /// config) so the policy and retention travel with the entity wherever it
   /// is hosted. Defaults to `.disabled` (see extension below).
